@@ -56,9 +56,14 @@ def load_and_preprocess(filepath="data/telecom_churn.csv", random_state=42):
         Tuple (X_train, X_test, y_train, y_test) where X contains only
         NUMERIC_FEATURES and y is the `churned` column.
     """
-    # TODO: Load the CSV, select NUMERIC_FEATURES into X, use `churned` as y,
-    #       split 80/20 with stratify=y.
-    pass
+    from sklearn.model_selection import train_test_split
+    df = pd.read_csv(filepath)
+    X = df[NUMERIC_FEATURES]
+    y = df["churned"]
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, stratify=y, random_state=random_state
+    )
+    return X_train, X_test, y_train, y_test
 
 
 def define_models():
@@ -84,10 +89,33 @@ def define_models():
         Names: 'Dummy', 'LR_default', 'LR_balanced', 'DT_depth5',
                'RF_default', 'RF_balanced'.
     """
-    # TODO: Build a Pipeline for each model. LR pipelines include
-    #       StandardScaler; tree pipelines use 'passthrough' for the
-    #       scaler step. All models with randomness use random_state=42.
-    pass
+    return {
+        "Dummy": Pipeline([
+            ("scaler", "passthrough"),
+            ("model", DummyClassifier(strategy="most_frequent")),
+        ]),
+        "LR_default": Pipeline([
+            ("scaler", StandardScaler()),
+            ("model", LogisticRegression(max_iter=1000, random_state=42)),
+        ]),
+        "LR_balanced": Pipeline([
+            ("scaler", StandardScaler()),
+            ("model", LogisticRegression(class_weight="balanced", max_iter=1000, random_state=42)),
+        ]),
+        "DT_depth5": Pipeline([
+            ("scaler", "passthrough"),
+            ("model", DecisionTreeClassifier(max_depth=5, random_state=42)),
+        ]),
+        "RF_default": Pipeline([
+            ("scaler", "passthrough"),
+            ("model", RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42)),
+        ]),
+        "RF_balanced": Pipeline([
+            ("scaler", "passthrough"),
+            ("model", RandomForestClassifier(n_estimators=100, max_depth=10,
+                                             class_weight="balanced", random_state=42)),
+        ]),
+    }
 
 
 def run_cv_comparison(models, X, y, n_splits=5, random_state=42):
@@ -110,10 +138,35 @@ def run_cv_comparison(models, X, y, n_splits=5, random_state=42):
         f1_mean, f1_std, pr_auc_mean, pr_auc_std.
         One row per model (6 rows total).
     """
-    # TODO: Create a StratifiedKFold splitter. For each model, loop over
-    #       folds: fit on train, predict on val, compute the 5 metrics.
-    #       Collect fold scores, compute mean ± std. Return as DataFrame.
-    pass
+    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+    rows = []
+    for name, pipeline in models.items():
+        fold_scores = {m: [] for m in ["accuracy", "precision", "recall", "f1", "pr_auc"]}
+        for train_idx, val_idx in skf.split(X, y):
+            X_tr, X_val = X.iloc[train_idx], X.iloc[val_idx]
+            y_tr, y_val = y.iloc[train_idx], y.iloc[val_idx]
+            pipeline.fit(X_tr, y_tr)
+            y_pred = pipeline.predict(X_val)
+            y_proba = pipeline.predict_proba(X_val)[:, 1]
+            fold_scores["accuracy"].append(accuracy_score(y_val, y_pred))
+            fold_scores["precision"].append(precision_score(y_val, y_pred, zero_division=0))
+            fold_scores["recall"].append(recall_score(y_val, y_pred, zero_division=0))
+            fold_scores["f1"].append(f1_score(y_val, y_pred, zero_division=0))
+            fold_scores["pr_auc"].append(average_precision_score(y_val, y_proba))
+        rows.append({
+            "model": name,
+            "accuracy_mean": np.mean(fold_scores["accuracy"]),
+            "accuracy_std": np.std(fold_scores["accuracy"]),
+            "precision_mean": np.mean(fold_scores["precision"]),
+            "precision_std": np.std(fold_scores["precision"]),
+            "recall_mean": np.mean(fold_scores["recall"]),
+            "recall_std": np.std(fold_scores["recall"]),
+            "f1_mean": np.mean(fold_scores["f1"]),
+            "f1_std": np.std(fold_scores["f1"]),
+            "pr_auc_mean": np.mean(fold_scores["pr_auc"]),
+            "pr_auc_std": np.std(fold_scores["pr_auc"]),
+        })
+    return pd.DataFrame(rows)
 
 
 def save_comparison_table(results_df, output_path="results/comparison_table.csv"):
@@ -123,8 +176,7 @@ def save_comparison_table(results_df, output_path="results/comparison_table.csv"
         results_df: DataFrame from run_cv_comparison().
         output_path: Destination path.
     """
-    # TODO: Save results_df to CSV (with index=False).
-    pass
+    results_df.to_csv(output_path, index=False)
 
 
 def plot_pr_curves_top3(models, X_test, y_test, output_path="results/pr_curves.png"):
@@ -140,10 +192,17 @@ def plot_pr_curves_top3(models, X_test, y_test, output_path="results/pr_curves.p
         y_test: Test labels.
         output_path: Destination path for the PNG.
     """
-    # TODO: Compute PR-AUC for each model on the test set. Select the top 3.
-    #       Create a figure, plot each with PrecisionRecallDisplay.from_estimator
-    #       on the same axes. Title, save, close.
-    pass
+    pr_aucs = {
+        name: average_precision_score(y_test, pipeline.predict_proba(X_test)[:, 1])
+        for name, pipeline in models.items()
+    }
+    top3 = sorted(pr_aucs, key=pr_aucs.get, reverse=True)[:3]
+    fig, ax = plt.subplots()
+    for name in top3:
+        PrecisionRecallDisplay.from_estimator(models[name], X_test, y_test, name=name, ax=ax)
+    ax.set_title("Precision-Recall Curves — Top 3 Models")
+    fig.savefig(output_path)
+    plt.close(fig)
 
 
 def plot_calibration_top3(models, X_test, y_test, output_path="results/calibration.png"):
@@ -157,9 +216,17 @@ def plot_calibration_top3(models, X_test, y_test, output_path="results/calibrati
         y_test: Test labels.
         output_path: Destination path for the PNG.
     """
-    # TODO: Same top 3 as PR curves. Create a figure, plot each with
-    #       CalibrationDisplay.from_estimator. Title, save, close.
-    pass
+    pr_aucs = {
+        name: average_precision_score(y_test, pipeline.predict_proba(X_test)[:, 1])
+        for name, pipeline in models.items()
+    }
+    top3 = sorted(pr_aucs, key=pr_aucs.get, reverse=True)[:3]
+    fig, ax = plt.subplots()
+    for name in top3:
+        CalibrationDisplay.from_estimator(models[name], X_test, y_test, n_bins=10, name=name, ax=ax)
+    ax.set_title("Calibration Curves — Top 3 Models")
+    fig.savefig(output_path)
+    plt.close(fig)
 
 
 def save_best_model(best_model, output_path="results/best_model.joblib"):
@@ -169,8 +236,7 @@ def save_best_model(best_model, output_path="results/best_model.joblib"):
         best_model: A fitted sklearn Pipeline.
         output_path: Destination path.
     """
-    # TODO: Call dump(best_model, output_path).
-    pass
+    dump(best_model, output_path)
 
 
 def log_experiment(results_df, output_path="results/experiment_log.csv"):
@@ -184,11 +250,16 @@ def log_experiment(results_df, output_path="results/experiment_log.csv"):
         results_df: DataFrame from run_cv_comparison().
         output_path: Destination path.
     """
-    # TODO: Build a log DataFrame with columns: model_name, accuracy,
-    #       precision, recall, f1, pr_auc (use the mean values from
-    #       results_df), and a timestamp column with the current time.
-    #       Save to CSV.
-    pass
+    log_df = pd.DataFrame({
+        "model_name": results_df["model"],
+        "accuracy": results_df["accuracy_mean"],
+        "precision": results_df["precision_mean"],
+        "recall": results_df["recall_mean"],
+        "f1": results_df["f1_mean"],
+        "pr_auc": results_df["pr_auc_mean"],
+        "timestamp": datetime.now().isoformat(),
+    })
+    log_df.to_csv(output_path, index=False)
 
 
 def find_tree_vs_linear_disagreement(rf_model, lr_model, X_test, y_test,
@@ -222,11 +293,21 @@ def find_tree_vs_linear_disagreement(rf_model, lr_model, X_test, y_test,
           - prob_diff (float): |rf_proba - lr_proba|
           - true_label (int): 0 or 1
     """
-    # TODO: Get predict_proba from both pipelines on X_test. Compute
-    #       absolute difference of P(churn=1). Find the sample with the
-    #       MAXIMUM difference (must be >= min_diff). Return the dict
-    #       with all six fields.
-    pass
+    rf_proba_all = rf_model.predict_proba(X_test)[:, 1]
+    lr_proba_all = lr_model.predict_proba(X_test)[:, 1]
+    diffs = np.abs(rf_proba_all - lr_proba_all)
+    max_idx = int(np.argmax(diffs))
+    if diffs[max_idx] < min_diff:
+        return None
+    sample = X_test.iloc[max_idx]
+    return {
+        "sample_idx": int(X_test.index[max_idx]),
+        "feature_values": {name: sample[name] for name in feature_names},
+        "rf_proba": float(rf_proba_all[max_idx]),
+        "lr_proba": float(lr_proba_all[max_idx]),
+        "prob_diff": float(diffs[max_idx]),
+        "true_label": int(y_test.iloc[max_idx]),
+    }
 
 
 def main():
